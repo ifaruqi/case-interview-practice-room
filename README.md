@@ -4,6 +4,14 @@ A single-page practice tool for procurement and supply chain case interviews: 17
 
 Open it: https://ifaruqi.github.io/case-interview-practice-room/
 
+## Practise alone
+
+1. Pick a case and press **Practise alone**. You lead the case: open it, give a structure, and say your next step before each part.
+2. Record your answers, reply to one push-back per part, then compare with the model answers and score yourself.
+3. **Mental math** gives ten new questions per round: arithmetic, case math, charts and tables. Learn mode shows the fast way after each answer; Timed test uses one clock.
+
+Recordings stay in the open tab and are gone when you close or reload it. Scores stay in the browser.
+
 ## How a remote session runs
 
 1. The interviewer opens the page, picks a case and presses **Start as interviewer**.

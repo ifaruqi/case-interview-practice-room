@@ -161,6 +161,15 @@ body.present .topbar { display: none; }
 body.present main { font-size: 1.1rem; }
 body.present .wrap { max-width: 1100px; }
 .io { display: grid; gap: 10px; }
+.btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.btn.rec-on { background: var(--bad); border-color: var(--bad); color: var(--surface); }
+.btn.small { padding: 4px 10px; }
+ol.steps { margin: 0; padding-left: 22px; display: grid; gap: 4px; }
+.tick { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; cursor: pointer; }
+.tick input { width: 20px; height: 20px; margin: 2px 0 0; flex: 0 0 auto; accent-color: var(--accent); }
+.math-q { font-size: 1.3rem; font-weight: 600; line-height: 1.35; }
+.math-res { border-radius: 8px; padding: 12px 14px; display: grid; gap: 4px; background: var(--sunk); }
+.math-res.ok b, .chip.ok { color: var(--good); } .math-res.no b, .chip.no { color: var(--bad); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 
@@ -168,6 +177,7 @@ body.present .wrap { max-width: 1100px; }
   <div class="brand"><span class="brand-mark" aria-hidden="true">CR</span>Procurement Case Room</div>
   <nav id="nav">
     <a href="#library" data-r="library">Cases</a>
+    <a href="#math" data-r="math">Mental math</a>
     <a href="#join" data-r="join">Candidate screen</a>
     <a href="#history" data-r="history">History</a>
   </nav>
@@ -194,7 +204,7 @@ const S = {
   db: null, dbStatus: "connecting", canWrite: true,
   sessions: [], loaded: false, slow: false,
   filters: { type: "", difficulty: "", format: "", minutes: "", src: "" },
-  open: new Set(), drafts: {}, setup: null, writeErr: ""
+  open: new Set(), drafts: {}, setup: null, writeErr: "", math: {}
 };
 const LS = {
   get(k, d) { try { const v = localStorage.getItem("pcr:" + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -277,20 +287,21 @@ function route() {
   if (hsh.startsWith("run-")) return { name: "run", id: hsh.slice(4) };
   if (hsh.startsWith("watch-")) return { name: "watch", id: hsh.slice(6) };
   if (hsh.startsWith("show-")) return { name: "show", id: hsh.slice(5) };
-  if (hsh === "join" || hsh === "history") return { name: hsh };
+  if (hsh.startsWith("solo-")) return { name: "solo", id: hsh.slice(5) };
+  if (hsh === "join" || hsh === "history" || hsh === "math") return { name: hsh };
   return { name: "library" };
 }
-window.addEventListener("hashchange", () => { window.scrollTo(0, 0); render(); });
+window.addEventListener("hashchange", () => { recStop(); if (canSpeak) window.speechSynthesis.cancel(); window.scrollTo(0, 0); render(); });
 
 // ---------- render with focus/scroll preservation ----------
 function render() {
   const app = $("#app"); const r = route();
   const active = document.activeElement; const aid = active && active.id; let sel = null;
   if (aid && "selectionStart" in active) { try { sel = [active.selectionStart, active.selectionEnd]; } catch {} }
-  document.querySelectorAll("#nav a").forEach(a => { const on = a.dataset.r === ({ run: "library", watch: "join" }[r.name] || r.name); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+  document.querySelectorAll("#nav a").forEach(a => { const on = a.dataset.r === ({ run: "library", solo: "library", watch: "join" }[r.name] || r.name); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   document.body.classList.toggle("present", r.name === "show");
-  const view = { library: viewLibrary, run: viewRun, watch: viewWatch, show: viewWatch, join: viewJoin, history: viewHistory }[r.name](r);
-  app.replaceChildren(...[r.name === "show" ? [] : statusNotice(), view].flat(Infinity).filter(x => x && x.nodeType));
+  const view = { library: viewLibrary, run: viewRun, watch: viewWatch, show: viewWatch, join: viewJoin, history: viewHistory, solo: viewSolo, math: viewMath }[r.name](r);
+  app.replaceChildren(...[r.name === "show" || r.name === "solo" || r.name === "math" ? [] : statusNotice(), view].flat(Infinity).filter(x => x && x.nodeType));
   if (aid) { const el = document.getElementById(aid); if (el) { el.focus({ preventScroll: true }); if (sel && "setSelectionRange" in el) { try { el.setSelectionRange(sel[0], sel[1]); } catch {} } } }
   tick();
 }
@@ -317,11 +328,11 @@ function viewLibrary() {
   const live = S.sessions.filter(s => ["live", "ready", "scoring"].includes(s.status));
   return [
     h("div", { class: "row", style: "justify-content:space-between" },
-      h("div", {}, h("h1", {}, "Case library"), h("p", { class: "muted" }, CASES.length + " original practice cases. The interviewer starts a session here; the candidate follows it on the Candidate screen."))),
+      h("div", {}, h("h1", {}, "Case library"), h("p", { class: "muted" }, CASES.length + " original practice cases. Practise alone and out loud, or start as interviewer and run it with a partner."))),
     live.length ? h("div", { class: "panel" }, h("div", { class: "label" }, "Open sessions"),
       live.map(s => h("div", { class: "row", style: "justify-content:space-between" },
-        h("div", {}, h("b", {}, s.caseTitle), " ", h("span", { class: "muted small" }, (s.candidate || "Candidate") + " · " + fmtDate(s.createdAt))),
-        h("div", { class: "row" }, h("a", { class: "btn", href: "#run-" + s.id }, "Resume as interviewer"), h("button", { class: "btn ghost", disabled: !S.canWrite, onclick: () => patchSession(s.id, { status: "closed" }) }, "Close"))))) : null,
+        h("div", {}, h("b", {}, s.caseTitle), " ", h("span", { class: "muted small" }, (s.mode === "solo" ? "Solo" : s.candidate || "Candidate") + " · " + fmtDate(s.createdAt))),
+        h("div", { class: "row" }, h("a", { class: "btn", href: (s.mode === "solo" ? "#solo-" : "#run-") + s.id }, s.mode === "solo" ? "Resume" : "Resume as interviewer"), h("button", { class: "btn ghost", disabled: !S.canWrite, onclick: () => patchSession(s.id, { status: "closed" }) }, "Close"))))) : null,
     h("div", { class: "filters" }, opts("type", "Type", uniq("type")), opts("difficulty", "Difficulty", ["Beginner", "Intermediate", "Advanced"]), opts("format", "Format", uniq("format")), opts("minutes", "Length", uniq("minutes")), opts("src", "Source", ["Mirrors a PrepLounge case", "Original"])),
     list.length ? h("div", { class: "cards" }, list.map(c => caseCard(c, done.filter(s => s.caseId === c.id)))) : h("div", { class: "empty" }, "No case matches these filters."),
     S.setup ? setupPanel() : null
@@ -341,7 +352,7 @@ function caseCard(c, runs) {
     h("p", { class: "muted" }, c.summary),
     srcLabel(c),
     h("p", { class: "small muted" }, runs.length ? "Practised " + runs.length + "×, last average " + (sessionAvg(last) ? sessionAvg(last).toFixed(1) : "–") + " / 5" : "Not practised yet"),
-    h("div", { class: "row" }, h("button", { class: "btn primary", disabled: !S.canWrite, onclick: () => { S.setup = { caseId: c.id, candidate: LS.get("candidate", ""), interviewer: LS.get("interviewer", "") }; render(); setTimeout(() => { const el = $("#setup"); el && el.scrollIntoView({ behavior: "smooth", block: "center" }); }, 0); } }, "Start as interviewer")));
+    h("div", { class: "row" }, h("button", { class: "btn primary", disabled: !S.canWrite, onclick: () => startSolo(c) }, "Practise alone"), h("button", { class: "btn", disabled: !S.canWrite, onclick: () => { S.setup = { caseId: c.id, candidate: LS.get("candidate", ""), interviewer: LS.get("interviewer", "") }; render(); setTimeout(() => { const el = $("#setup"); el && el.scrollIntoView({ behavior: "smooth", block: "center" }); }, 0); } }, "Start as interviewer")));
 }
 function setupPanel() {
   const st = S.setup; const c = CASE[st.caseId];
@@ -466,7 +477,8 @@ function chartSvg(e) {
       if (labelsOn) add("text", { x: x + bw / 2, y: Math.min(y(v), base) - 6, "text-anchor": "middle", "font-size": bw < 34 ? FL - 1.5 : FL, class: "val" }, fmtNum(v)); }));
   } else {
     names.forEach((_, k) => { const pts = labels.map((_, i) => num(val(i, k)) != null ? [L + step * i + step / 2, y(val(i, k))] : null).filter(Boolean);
-      add("polyline", { points: pts.map(p => p.join(",")).join(" "), fill: "none", stroke: SER[k % SER.length], "stroke-width": 3 }); pts.forEach(p => add("circle", { cx: p[0], cy: p[1], r: 4, fill: SER[k % SER.length] })); });
+      add("polyline", { points: pts.map(p => p.join(",")).join(" "), fill: "none", stroke: SER[k % SER.length], "stroke-width": 3 }); pts.forEach(p => add("circle", { cx: p[0], cy: p[1], r: 4, fill: SER[k % SER.length] }));
+      if (e.labels) labels.forEach((_, i) => { const v = num(val(i, k)); if (v != null) add("text", { x: L + step * i + step / 2, y: y(v) - 11, "text-anchor": "middle", "font-size": FL, class: "val" }, fmtNum(v)); }); });
   }
   add("line", { x1: L, x2: W - R, y1: base, y2: base, class: "baseline" });
   return wrap(nS > 1 || type === "line" ? legend() : null, lo > 0 ? h("p", { class: "small muted" }, "Note: the axis starts at " + fmtNum(lo) + ", not zero.") : null);
@@ -552,7 +564,7 @@ function feedbackForm(s, ro) {
   const dirty = JSON.stringify([d.scores, d.comments, d.strengths, d.fixes, d.verdict]) !== JSON.stringify([s.scores || {}, s.comments || {}, s.strengths || "", s.fixes || "", s.verdict || ""]);
   return h("section", { class: "panel", id: "feedback" },
     h("div", { class: "row", style: "justify-content:space-between" }, h("h2", {}, "Feedback"), s.status === "done" ? h("span", { class: "chip live" }, "Saved") : null),
-    h("p", { class: "small muted" }, "1 = not yet, 3 = Consultant level, 5 = Senior Consultant level. The candidate sees this after you save."),
+    h("p", { class: "small muted" }, "1 = not yet, 3 = Consultant level, 5 = Senior Consultant level. " + (s.mode === "solo" ? "Listen to your recordings first, then score what you said, not what you meant." : "The candidate sees this after you save.")),
     h("div", { class: "score-grid" }, DIMS.map(([k, name, hint]) => h("div", { class: "score-row" },
       h("div", {}, h("b", {}, name), h("div", { class: "small muted" }, hint)),
       h("div", { style: "display:grid;gap:6px;min-width:0" },
@@ -578,7 +590,7 @@ function feedbackForm(s, ro) {
 
 // ---------- candidate views ----------
 function viewJoin() {
-  const live = S.sessions.filter(s => ["live", "ready", "scoring"].includes(s.status));
+  const live = S.sessions.filter(s => s.mode !== "solo" && ["live", "ready", "scoring"].includes(s.status));
   const done = S.sessions.filter(s => s.status === "done").slice(0, 10);
   return [
     h("div", {}, h("h1", {}, "Candidate screen"), h("p", { class: "muted" }, "Pick the session your interviewer started. You will see the prompt, the current question and only the exhibits the interviewer reveals.")),
@@ -620,6 +632,269 @@ function feedbackRead(s) {
     h("p", { class: "small muted" }, "Time: " + mmss(totalElapsed(s)) + " · " + fmtDate(s.createdAt)));
 }
 
+// ---------- solo practice (one person, speaking out loud) ----------
+const SOLO_CHECK = {
+  structure: ["I named 3 to 4 clear parts", "I said which part I would start with, and why", "I tied it to the client's goal"],
+  math: ["I said my approach before calculating", "My number is right", "I said what the number means"],
+  exhibit: ["I said the main message first", "I used numbers from the exhibit", "I said what it means for the client"],
+  brainstorm: ["I grouped my ideas", "I said which idea matters most", "My ideas fit this client"],
+  recommendation: ["I gave the answer in the first sentence", "I gave 2 to 3 reasons with numbers", "I named a risk and a next step"]
+};
+const AUD = { rec: null, clips: {}, err: "" };
+async function recToggle(key) {
+  if (AUD.rec) { AUD.rec.mr.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mr = new MediaRecorder(stream); const parts = [];
+    mr.ondataavailable = e => parts.push(e.data);
+    mr.onstop = () => { stream.getTracks().forEach(t => t.stop()); const old = AUD.clips[key]; if (old) URL.revokeObjectURL(old); AUD.clips[key] = URL.createObjectURL(new Blob(parts, { type: mr.mimeType })); AUD.rec = null; render(); };
+    AUD.rec = { mr, key, at: Date.now() }; AUD.err = ""; mr.start(); render();
+  } catch { AUD.err = "The microphone is not available here. Keep speaking out loud, or record on your phone."; render(); }
+}
+function recStop() { if (AUD.rec) AUD.rec.mr.stop(); }
+function recBtn(key) {
+  const on = AUD.rec && AUD.rec.key === key;
+  return h("div", { class: "row" },
+    h("button", { class: "btn" + (on ? " rec-on" : ""), onclick: () => recToggle(key) }, on ? "Stop recording" : AUD.clips[key] ? "Record again" : "Record my answer"),
+    on ? h("span", { class: "mono small", "data-tick": "rec" }, mmss(Date.now() - AUD.rec.at)) : null,
+    AUD.err ? h("span", { class: "small muted" }, AUD.err) : null);
+}
+function clip(key, label) { return AUD.clips[key] ? h("div", { class: "field" }, h("span", { class: "label" }, label), h("audio", { controls: true, src: AUD.clips[key], style: "width:100%" })) : null; }
+const canSpeak = "speechSynthesis" in window;
+function speak(t) { if (!canSpeak) return; const sy = window.speechSynthesis; if (sy.speaking) { sy.cancel(); return; } const u = new SpeechSynthesisUtterance(t); u.lang = "en-GB"; u.rate = 0.95; sy.speak(u); }
+
+function startSolo(c) {
+  const id = newId();
+  createSession({ id, mode: "solo", caseId: c.id, caseTitle: c.title, candidate: LS.get("candidate", "") || "Me", interviewer: "Solo", createdAt: Date.now(), status: "live", stageIdx: 0, stageStartedAt: Date.now(), startedAt: Date.now(), stageTimes: {}, revealed: [], scores: {}, comments: {}, strengths: "", fixes: "", verdict: "", phase: "open", asked: [], lead: {}, checks: {}, hints: {}, probe: {}, notes: "" });
+  location.hash = "solo-" + id;
+}
+// A simple stand-in for the interviewer: matches the question to the facts and exhibits of the case.
+const STOP = new Set("a an and any are as at be by can could current currently data did do does for from get give have how i in information is it its like many me much of on or our please see should tell that the their them there they this to us was we what when where which who why will with would you your know about more some also exhibit client company per".split(" "));
+const toks = t => [...new Set(String(t).toLowerCase().replace(/[^a-z0-9% ]+/g, " ").split(/\s+/).filter(w => w.length > 1 && !STOP.has(w)).map(w => w.replace(/(ies)$/, "y").replace(/(ing|ed|es|s)$/, "")))];
+function soloReply(c, s, text) {
+  const q = toks(text); if (!q.length) return { a: "Can you be more specific? Say what you want to know and why." };
+  const hit = (words) => q.filter(w => words.some(x => x === w || (w.length > 4 && x.length > 4 && (x.startsWith(w) || w.startsWith(x))))).length;
+  let best = null;
+  c.clarifying.forEach(k => { const n = hit(toks(k.q)) * 1.5 + hit(toks(k.a)) * 0.6; if (!best || n > best.n) best = { n, a: k.a }; });
+  c.exhibits.forEach(e => { const n = hit(toks(e.title)) * 1.4 + hit(toks(e.columns.join(" "))); const at = c.stages.findIndex(x => x.exhibits.includes(e.id));
+    if (!best || n > best.n) best = { n, ex: e.id, a: at <= s.stageIdx && s.phase !== "open" ? "Yes, here it is." : "Good question. We have data on that, and we will come to it." , show: at <= s.stageIdx && s.phase !== "open" }; });
+  return best && best.n >= 1.4 ? best : { a: "I don't have that information. You can make an assumption, but say it out loud." };
+}
+function askBox(s, c) {
+  const send = () => { const el = $("#solo-ask"); const t = el.value.trim(); if (!t) return; const r = soloReply(c, s, t); el.value = "";
+    const p = { asked: (s.asked || []).concat({ q: t, a: r.a }) }; if (r.show && !s.revealed.includes(r.ex)) p.revealed = s.revealed.concat(r.ex); patchSession(s.id, p); setTimeout(() => { const x = $("#solo-ask"); x && x.focus(); }, 0); };
+  return h("section", { class: "panel" }, h("div", { class: "label" }, "Ask the interviewer"),
+    h("p", { class: "small muted" }, "Say the question out loud, then type a few key words. The replies come from the case facts by matching words, so ask one thing at a time."),
+    (s.asked || []).length ? h("div", { class: "qa" }, s.asked.map(k => h("div", {}, h("b", {}, "You: " + k.q), h("span", {}, "Interviewer: " + k.a)))) : null,
+    h("div", { class: "row", style: "flex-wrap:nowrap" }, h("input", { type: "text", id: "solo-ask", "aria-label": "Your question", placeholder: "e.g. contract length with suppliers", onkeydown: e => { if (e.key === "Enter") send(); } }), h("button", { class: "btn", onclick: send }, "Ask")));
+}
+function notesBox(s) {
+  return h("div", { class: "field" }, h("label", { class: "label", for: "solo-notes" }, "Notes (better on paper, as in the interview)"),
+    h("textarea", { id: "solo-notes", oninput: e => { s.notes = e.target.value; }, onchange: e => patchSession(s.id, { notes: e.target.value }) }, s.notes || ""));
+}
+function viewSolo(r) {
+  const s = S.sessions.find(x => x.id === r.id);
+  if (!s) return S.loaded ? h("div", { class: "empty" }, "This session no longer exists. ", h("a", { href: "#library" }, "Back to cases")) : h("p", { class: "muted" }, "Loading session…");
+  const c = CASE[s.caseId]; if (!c) return h("div", { class: "empty" }, "This case is not in the library any more.");
+  const i = s.stageIdx, st = c.stages[i], last = i === c.stages.length - 1, key = s.id + "-" + st.id, limit = c.minutes * 60000;
+  const bank = () => { const t = Object.assign({}, s.stageTimes); if (s.stageStartedAt) t[st.id] = (t[st.id] || 0) + (Date.now() - s.stageStartedAt); return t; };
+  const to = (phase, extra) => { recStop(); if (canSpeak) window.speechSynthesis.cancel(); patchSession(s.id, Object.assign({ phase }, extra)); window.scrollTo(0, 0); };
+  const reveal = () => [...new Set(s.revealed.concat(st.exhibits))];
+  const nextStage = () => { const j = i + 1, n = c.stages[j]; to(n.timer === "recommendation" ? "answer" : "lead", { stageIdx: j, stageStartedAt: Date.now(), revealed: n.timer === "recommendation" ? [...new Set(s.revealed.concat(n.exhibits))] : s.revealed }); };
+  const head = h("div", { style: "display:grid;gap:6px" }, h("div", { class: "chips" }, h("span", { class: "chip type" }, "Solo · you lead"), h("span", { class: "chip" }, c.type), h("span", { class: "chip" }, c.difficulty), h("span", { class: "chip" }, c.minutes + " min")), h("h1", {}, c.title));
+  if (s.status === "done" || s.status === "closed") return [head, s.status === "done" ? feedbackRead(s) : h("div", { class: "notice" }, "You closed this case without scoring."), soloWrap(s, c), h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => startSolo(c) }, "Do this case again"), h("a", { class: "btn", href: "#library" }, "Pick another case"))];
+  if (s.status === "scoring") return [head, soloWrap(s, c), feedbackForm(s, !S.canWrite)];
+  const strip = h("div", { class: "strip" }, h("div", { class: "timer-row" },
+    h("div", {}, h("div", { class: "label" }, s.phase === "open" ? "Opening" : "Part " + (i + 1) + " of " + c.stages.length + (s.phase === "compare" ? " · clock paused" : "")),
+      h("div", { class: "clock", "data-tick": "stage", "data-target": st.minutes * 60000 }, mmss(stageElapsed(s, i)))),
+    h("div", { class: "small muted" }, "Target " + st.minutes + " min", h("br"), "Case ", h("span", { class: "mono", "data-tick": "total" }, mmss(totalElapsed(s))), " of " + c.minutes + ":00"),
+    h("button", { class: "btn ghost", style: "margin-left:auto", onclick: () => to("compare", { status: "scoring", stageTimes: bank(), stageStartedAt: 0, endedAt: Date.now() }) }, "End case")));
+  const prompt = open => h("details", { open }, h("summary", {}, "The case"), h("div", { class: "in" }, h("p", { class: "read-aloud" }, c.prompt), canSpeak ? h("div", {}, h("button", { class: "btn small", onclick: () => speak(c.prompt) }, "Read it to me")) : null));
+  const exs = s.revealed.map(id => c.exhibits.find(e => e.id === id)).filter(Boolean).reverse();
+  const exView = exs.length ? h("div", { style: "display:grid;gap:12px" }, h("div", { class: "label" }, "Exhibits (newest first)"), exs.map(e => h("div", { class: "exhibit" }, h("h3", {}, e.title), exhibitView(e)))) : null;
+  if (s.phase === "open") return [head, strip, prompt(true),
+    h("section", { class: "panel" }, h("h2", {}, "Open the case"),
+      h("ol", { class: "steps" }, h("li", {}, "Repeat the client's goal in one sentence, out loud."), h("li", {}, "Ask 2 to 4 questions that would change your approach."), h("li", {}, "Take up to 2 minutes to write your structure on paper."))),
+    askBox(s, c), notesBox(s),
+    h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => to("answer", { revealed: reveal() }) }, "I'm ready to give my structure"))];
+  if (s.phase === "lead") return [head, strip, prompt(false),
+    h("section", { class: "panel" }, h("h2", {}, "You lead: what is your next step?"),
+      h("p", {}, "Nobody gives you the next question in this format. Say three things out loud:"),
+      h("ol", { class: "steps" }, h("li", {}, "What you want to look at next."), h("li", {}, "Why it matters for the client's goal."), h("li", {}, "Which data you need for it.")), recBtn(key + "-lead")),
+    askBox(s, c), exView, notesBox(s),
+    h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => to("answer", { revealed: reveal() }) }, "I said it. Show where the case goes"))];
+  if (s.phase === "answer") return [head, strip, prompt(false),
+    h("section", { class: "panel" }, h("div", { class: "label" }, "Interviewer"), h("p", { class: "watch-q" }, st.question),
+      i > 0 && st.timer !== "recommendation" ? h("div", { class: "field" }, h("span", { class: "label" }, "Was this the next step you proposed?"), h("div", { class: "row" }, ["Yes", "Partly", "No"].map(v => h("button", { class: "btn", "aria-pressed": (s.lead || {})[st.id] === v ? "true" : "false", onclick: () => patchSession(s.id, { lead: Object.assign({}, s.lead, { [st.id]: v }) }) }, v)))) : null,
+      h("p", { class: "small muted" }, "Think, then answer out loud as if someone is in the room. Don't write out the answer."), recBtn(key),
+      (st.hints || []).slice(0, (s.hints || {})[st.id] || 0).map((t, k) => h("div", { class: "notes" }, h("div", { class: "label" }, "Hint " + (k + 1)), t)),
+      ((s.hints || {})[st.id] || 0) < (st.hints || []).length ? h("div", {}, h("button", { class: "btn ghost small", onclick: () => patchSession(s.id, { hints: Object.assign({}, s.hints, { [st.id]: ((s.hints || {})[st.id] || 0) + 1 }) }) }, "I'm stuck, give me a hint")) : null),
+    exView, askBox(s, c), notesBox(s),
+    h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => { const n = (st.probes || []).length; if (n) to("probe", { probe: Object.assign({}, s.probe, { [st.id]: Math.floor(Math.random() * n) }) }); else to("compare", { stageTimes: bank(), stageStartedAt: 0 }); } }, "I'm done. Push back on me"))];
+  const pr = (st.probes || [])[(s.probe || {})[st.id] || 0];
+  if (s.phase === "probe") return [head, strip,
+    h("section", { class: "panel" }, h("div", { class: "label" }, "Interviewer pushes back"), h("p", { class: "watch-q" }, pr.ask), h("p", { class: "small muted" }, "Answer in under 30 seconds: position first, then one reason."), recBtn(key + "-probe")),
+    exView, h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => to("compare", { stageTimes: bank(), stageStartedAt: 0 }) }, "Compare with the model answer"))];
+  const ck = SOLO_CHECK[st.timer] || SOLO_CHECK.exhibit, got = (s.checks || {})[st.id] || [];
+  return [head, strip,
+    h("section", { class: "panel" }, h("h2", {}, "Compare: " + st.title), h("p", { class: "muted small" }, "You took " + mmss(stageElapsed(s, i)) + ". Target: " + st.minutes + " min."),
+      clip(key + "-lead", "Your next step"), clip(key, "Your answer"), clip(key + "-probe", "Your reply to the push-back"),
+      pr ? h("div", { class: "notes" }, h("div", { class: "label" }, "Push-back: " + pr.ask), "A good reply: " + pr.listen) : null,
+      h("div", { class: "field" }, h("span", { class: "label" }, "Be strict: tick only what you really said"),
+        ck.map((t, k) => h("label", { class: "tick" }, h("input", { type: "checkbox", id: "ck-" + st.id + k, checked: got.includes(k), onchange: e => patchSession(s.id, { checks: Object.assign({}, s.checks, { [st.id]: e.target.checked ? got.concat(k) : got.filter(x => x !== k) }) }) }), h("span", {}, t))))),
+    h("section", { class: "panel" }, h("div", { class: "label" }, "Worked solution"), h("p", { class: "pre" }, st.solution)),
+    st.answers ? h("section", { class: "panel" }, h("div", { class: "label" }, "How it sounds when said out loud"), [["standard", "Pass"], ["great", "Strong"], ["best", "Top"]].map(([k, n]) => st.answers[k] ? det(key + k, n + " answer", h("p", { class: "pre" }, st.answers[k])) : null)) : null,
+    h("div", { class: "row" }, last ? h("button", { class: "btn primary", onclick: () => to("compare", { status: "scoring", endedAt: Date.now() }) }, "Finish and score myself") : h("button", { class: "btn primary", onclick: nextStage }, "Next part"))];
+}
+function soloWrap(s, c) {
+  const tot = c.stages.reduce((a, x) => a + (SOLO_CHECK[x.timer] || SOLO_CHECK.exhibit).length, 0), got = c.stages.reduce((a, x) => a + ((s.checks || {})[x.id] || []).length, 0);
+  const hints = Object.values(s.hints || {}).reduce((a, b) => a + b, 0), led = Object.values(s.lead || {}), missed = {};
+  c.stages.forEach(x => (SOLO_CHECK[x.timer] || SOLO_CHECK.exhibit).forEach((t, k) => { if (!((s.checks || {})[x.id] || []).includes(k)) (missed[t] = missed[t] || []).push(x.title); }));
+  return h("section", { class: "panel" }, h("h2", {}, "Your case in numbers"),
+    h("div", { class: "statrow" }, [["Time", mmss(totalElapsed(s)), "of " + c.minutes + ":00"], ["Checks", got + " / " + tot, "ticked by you"], ["Led the case", led.length ? led.filter(v => v === "Yes").length + " / " + led.length : "–", "right next step"], ["Hints", String(hints), "used"]].map(a => h("div", { class: "stat" }, h("span", { class: "label" }, a[0]), h("span", { class: "bigstat" }, a[1]), h("span", { class: "small muted" }, a[2])))),
+    Object.keys(missed).length ? det(s.id + "miss", "What you did not tick", h("ul", { class: "tight" }, Object.entries(missed).map(([t, w]) => h("li", {}, t + " (" + w.join(", ") + ")")))) : null,
+    det(s.id + "srec", "Model recommendation", h("p", { class: "pre" }, c.recommendation)),
+    det(s.id + "sgg", "Good vs great", h("div", { class: "gg" }, h("div", {}, h("div", { class: "label" }, "Good (Consultant)"), h("ul", { class: "tight" }, c.good.map(t => h("li", {}, t)))), h("div", {}, h("div", { class: "label" }, "Great (Senior Consultant)"), h("ul", { class: "tight" }, c.great.map(t => h("li", {}, t)))))),
+    det(s.id + "smis", "Common mistakes in this case", h("ul", { class: "tight" }, c.mistakes.map(t => h("li", {}, t)))));
+}
+
+// ---------- mental math ----------
+const ri = (a, b, st = 1) => a + st * Math.floor(Math.random() * (Math.floor((b - a) / st) + 1));
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const rd = (v, d = 1) => { const p = Math.pow(10, d); return Math.round((v + Number.EPSILON) * p) / p; };
+const nf = (v, d = 2) => Number(Number(v).toPrecision(12)).toLocaleString("en-US", { maximumFractionDigits: d });
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = ri(0, i); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const CATS = ["Packaging", "Steel", "Resin", "Logistics", "Electronics", "Chemicals", "Labels", "Services"];
+const SUPS = ["Supplier A", "Supplier B", "Supplier C", "Supplier D"];
+// Each generator returns { q, a, unit, tol (absolute) or rel (relative), how, ex?, opts? }. "hard" = interview level.
+const MATH = [
+  { k: "pct", set: "arith", name: "Percent of a number", t: 20, f: hard => { const p = hard ? ri(3, 47) : pick([5, 10, 15, 20, 25, 30]), n = hard ? ri(120, 980, 10) : ri(100, 900, 50); const a = n * p / 100;
+    return { q: `What is ${p}% of ${nf(n)}?`, a, rel: 0.01, how: `1% of ${nf(n)} is ${nf(n / 100)}. Times ${p} = ${nf(a)}.` }; } },
+  { k: "mul", set: "arith", name: "Multiplication", t: 25, f: hard => { const x = hard ? ri(13, 97) : ri(11, 25), y = hard ? ri(110, 890, 10) : ri(20, 90, 10), t = Math.floor(x / 10) * 10, o = x - t; const a = x * y;
+    return { q: `${x} × ${nf(y)} = ?`, a, rel: 0.01, how: `Split ${x}: ${t} × ${nf(y)} = ${nf(t * y)}, and ${o} × ${nf(y)} = ${nf(o * y)}. Together ${nf(a)}.` }; } },
+  { k: "div", set: "arith", name: "Division", t: 25, f: hard => { const d = hard ? ri(12, 48) : pick([4, 5, 8, 12, 15, 20, 25]); const n = hard ? ri(1000, 9000, 50) : d * ri(11, 60); const a = n / d, r = Math.floor(a / 10) * 10;
+    return { q: `${nf(n)} ÷ ${d} = ?` + (hard ? " (within 2%)" : ""), a, rel: hard ? 0.02 : 0.005, how: `${d} × ${r} = ${nf(d * r)}. ${nf(n - d * r)} is left, and ${nf(n - d * r)} ÷ ${d} is about ${nf(a - r, 1)}. Total about ${nf(a, 1)}.` }; } },
+  { k: "zeros", set: "arith", name: "Big numbers and zeros", t: 25, f: hard => { const u = hard ? ri(12, 86) / 10 : ri(2, 9), p = hard ? ri(1500, 9500, 500) : ri(1000, 9000, 1000); const a = u * p / 1000;
+    return { q: `${nf(u)} million units at IDR ${nf(p)} each. What is the spend in IDR bn?`, a, unit: "IDR bn", rel: 0.01, how: `Million × thousand = billion. So ${nf(u)} × ${nf(p / 1000)} = ${nf(a)} bn.` }; } },
+  { k: "growth", set: "arith", name: "Percent change", t: 25, f: hard => { const s = Math.random() < (hard ? 0.4 : 0) ? -1 : 1, g = hard ? ri(4, 38) : pick([5, 10, 15, 20, 25, 50]), b = hard ? ri(110, 480, 10) : ri(100, 400, 20), e = rd(b * (1 + s * g / 100)); const a = (e / b - 1) * 100;
+    return { q: `Spend goes from ${nf(b)} to ${nf(e)}. What is the change in %?`, a, unit: "%", tol: 0.6, how: `The difference is ${nf(e - b)}. Divide by the start: ${nf(e - b)} ÷ ${nf(b)} = ${nf(a, 1)}%.` }; } },
+  { k: "reverse", set: "arith", name: "Work back to the start", t: 35, f: hard => { const p = hard ? pick([4, 5, 8, 10, 12, 15, 20, 25]) : pick([10, 20, 25, 50]), b = ri(100, 900, hard ? 25 : 100), e = rd(b * (1 + p / 100), 2); 
+    return { q: `After a ${p}% price increase, the price is ${nf(e)}. What was it before?`, a: b, tol: b * Math.min(0.01, p * p / 1e4 * 0.4), how: `Divide by ${nf(1 + p / 100)}: ${nf(e)} ÷ ${nf(1 + p / 100)} = ${nf(b)}. Don't take ${p}% off the new price, because that gives ${nf(e * (1 - p / 100))}.` }; } },
+  { k: "share", set: "arith", name: "Share of total", t: 25, f: hard => { const w = hard ? ri(180, 960, 10) : pick([200, 400, 500, 800]), a0 = hard ? ri(8, 62) : pick([10, 20, 25, 40]), x = Math.round(w * a0 / 100); const a = x / w * 100;
+    return { q: `${nf(x)} out of ${nf(w)} is what share?`, a, unit: "%", tol: 1, how: `10% of ${nf(w)} is ${nf(w / 10)}. ${nf(x)} ÷ ${nf(w / 10)} = ${nf(x / (w / 10), 2)}, so about ${nf(a, 1)}%.` }; } },
+  { k: "chain", set: "arith", name: "Two changes in a row", t: 35, f: hard => { const u = hard ? ri(5, 25) : pick([10, 20]), d = hard ? ri(4, 20) : pick([5, 10]); const a = ((1 + u / 100) * (1 - d / 100) - 1) * 100;
+    return { q: `Volume goes up ${u}% and the unit price goes down ${d}%. How much does spend change in %?`, a, unit: "%", tol: 0.4, how: `${nf(1 + u / 100)} × ${nf(1 - d / 100)} = ${nf(1 + a / 100, 4)}, so ${nf(a, 1)}%. Shortcut: ${u} − ${d} − (${u} × ${d} ÷ 100).` }; } },
+
+  { k: "saving", set: "case", name: "Savings on addressable spend", t: 45, f: hard => { const s = hard ? ri(240, 1800, 20) : ri(100, 1000, 100), ad = hard ? ri(35, 85, 5) : pick([50, 60, 80]), r = hard ? ri(3, 12) : pick([5, 10]); const a = s * ad / 100 * r / 100;
+    return { q: `Spend is IDR ${nf(s)} bn. ${ad}% is addressable, and we can save ${r}% of that. What is the saving in IDR bn?`, a, unit: "IDR bn", rel: 0.015, how: `Addressable: ${nf(s)} × ${ad}% = ${nf(s * ad / 100)} bn. Times ${r}% = ${nf(a)} bn. That is ${nf(a / s * 100, 1)}% of total spend.` }; } },
+  { k: "breakeven", set: "case", name: "Break-even volume", t: 45, f: hard => { const m = hard ? pick([4, 6, 8, 12, 15, 18, 25]) : pick([5, 10, 20]), v = ri(20, 90, hard ? 1 : 10), n = hard ? ri(6, 75) : ri(5, 50, 5);
+    return { q: `A machine costs IDR ${nf(n * m)} m. Making a part costs IDR ${v}k. Buying it costs IDR ${v + m}k. How many thousand parts to break even?`, a: n, unit: "thousand parts", rel: 0.015, how: `You save ${v + m} − ${v} = IDR ${m}k per part. IDR ${nf(n * m)} m ÷ ${m}k = ${nf(n)} thousand parts.` }; } },
+  { k: "payback", set: "case", name: "Payback time", t: 40, f: hard => { const net = hard ? ri(12, 65) : ri(10, 50, 10), c = hard ? ri(5, 30) : ri(5, 20, 5), k = ri(6, 36, hard ? 1 : 6);
+    return { q: `We invest IDR ${nf(net * k)} m. It saves IDR ${net + c} m a month but costs IDR ${c} m a month to run. Payback in months?`, a: k, unit: "months", rel: 0.02, how: `Net saving: ${net + c} − ${c} = ${net} m a month. ${nf(net * k)} ÷ ${net} = ${k} months.` }; } },
+  { k: "wavg", set: "case", name: "Weighted average price", t: 45, f: hard => { const w = hard ? pick([15, 30, 35, 65, 70, 85]) : pick([20, 25, 40, 75]), A = ri(40, 95), B = A + ri(4, 30); const a = (w * A + (100 - w) * B) / 100;
+    return { q: `We buy ${w}% of volume at IDR ${A}k and the rest at IDR ${B}k. What is the average price in IDR k?`, a, unit: "IDR k", tol: Math.min(0.5, Math.abs((A + B) / 2 - a) * 0.4), how: `Start at ${A}. The gap is ${B - A}, and ${100 - w}% of it is ${nf((B - A) * (100 - w) / 100)}. So ${nf(a)}k. Not the simple average of ${nf((A + B) / 2)}k.` }; } },
+  { k: "pv", set: "case", name: "Price or volume effect", t: 60, f: hard => { const p0 = ri(20, 80, hard ? 1 : 10), dp = ri(2, hard ? 9 : 5), q0 = ri(100, 400, hard ? 10 : 50), dq = ri(10, hard ? 90 : 50, 10), pe = Math.random() < 0.5; const a = pe ? dp * (q0 + dq) : dq * p0;
+    return { q: `Last year: ${q0} thousand units at IDR ${p0}k. This year: ${q0 + dq} thousand at IDR ${p0 + dp}k. What is the ${pe ? "price" : "volume"} effect in IDR m? (Price change at new volume, volume change at old price.)`, a, unit: "IDR m", rel: 0.015, how: `Price effect: ${dp}k × ${q0 + dq} = ${nf(dp * (q0 + dq))} m. Volume effect: ${dq} × ${p0}k = ${nf(dq * p0)} m. You needed the ${pe ? "first" : "second"}.` }; } },
+  { k: "landed", set: "case", name: "Landed cost per unit", t: 60, f: hard => { const p = ri(40, 180, hard ? 5 : 20), d = hard ? pick([5, 7.5, 10, 15]) : 10, u = pick([500, 800, 1000, 2000]), fr = pick([4, 6, 8, 12]); const F = fr * u; const a = p * (1 + d / 100) + fr;
+    return { q: `The factory price is USD ${p}. Duty is ${d}% of it. A container costs USD ${nf(F)} and holds ${nf(u)} units. What is the landed cost per unit in USD?`, a, unit: "USD", rel: 0.008, how: `Duty: ${nf(p * d / 100)}. Freight: ${nf(F)} ÷ ${nf(u)} = ${fr}. Total: ${p} + ${nf(p * d / 100)} + ${fr} = USD ${nf(a)}.` }; } },
+  { k: "margin", set: "case", name: "Margin after a cost change", t: 45, f: hard => { const m = hard ? ri(12, 45) : pick([20, 30, 40]), c = hard ? ri(3, 15) : pick([5, 10]); const a = 100 - (100 - m) * (1 + c / 100);
+    return { q: `The margin is ${m}% of the price. Costs rise ${c}% and the price stays the same. What is the new margin in %?`, a, unit: "%", tol: 0.4, how: `Set the price at 100, so the cost is ${100 - m}. The new cost is ${100 - m} × ${nf(1 + c / 100)} = ${nf((100 - m) * (1 + c / 100))}. The margin is ${nf(a, 1)}%.` }; } },
+  { k: "offset", set: "case", name: "Volume to offset a discount", t: 55, f: hard => { const m = hard ? pick([25, 30, 35, 40, 45]) : pick([20, 30, 50]), d = hard ? ri(3, 12) : pick([5, 10]); const a = d / (m - d) * 100;
+    return { q: `The margin is ${m}% of the price. We cut the price by ${d}% of today's price. How much more volume in % keeps profit the same?`, a, unit: "%", tol: 1, how: `Profit per unit falls from ${m} to ${m - d}. ${m} ÷ ${m - d} = ${nf(m / (m - d), 3)}, so volume must rise ${nf(a, 1)}%.` }; } },
+  { k: "stock", set: "case", name: "Days of stock and cash", t: 55, f: hard => { const day = hard ? ri(2, 14) : ri(1, 5), now = ri(45, 120, 5), to = now - ri(10, 35, 5); const y = day * 360; const a = day * (now - to);
+    return { q: `Annual cost of goods is IDR ${nf(y)} bn (use 360 days). Stock falls from ${now} to ${to} days. How much cash does it free in IDR bn?`, a, unit: "IDR bn", rel: 0.015, how: `One day is ${nf(y)} ÷ 360 = ${day} bn. ${now - to} days × ${day} = ${nf(a)} bn, one time only.` }; } },
+  { k: "best2", set: "case", name: "Saving from a lower price", t: 45, f: hard => { const q = hard ? ri(12, 48) / 10 : ri(1, 5), b = ri(4, 19) * 500, gp = hard ? ri(120, 980, 20) : ri(200, 1000, 100); const a = q * gp;
+    return { q: `We buy ${nf(q)} million cartons at an average of IDR ${nf(b + gp)}. The best price is IDR ${nf(b)}. What can we save in IDR m?`, a, unit: "IDR m", rel: 0.015, how: `Gap: ${nf(gp)} per carton. ${nf(q)} million × ${nf(gp)} = IDR ${nf(a)} m, or ${nf(gp / (b + gp) * 100, 1)}% of the price.` }; } },
+
+  { k: "tshare", set: "chart", name: "Read a share from a chart", t: 45, f: hard => { const c = shuffle(CATS).slice(0, hard ? 6 : 4), v = c.map(() => ri(20, 240, hard ? 5 : 20)), i = ri(0, c.length - 1), T = v.reduce((x, y) => x + y, 0); const a = v[i] / T * 100;
+    return { q: `What share of total spend is ${c[i]}, in %?`, a, unit: "%", tol: 1.2, ex: { title: "Spend by category (IDR bn)", chart: "hbar", sort: true, columns: ["Category", "Spend (IDR bn)"], rows: c.map((x, k) => [x, v[k]]) }, how: `Total: ${nf(T)}. ${nf(v[i])} ÷ ${nf(T)} = ${nf(a, 1)}%.` }; } },
+  { k: "tgrow", set: "chart", name: "Find the fastest growth", t: 50, f: hard => { let c, r, g, o; do { c = shuffle(CATS).slice(0, hard ? 6 : 4); r = c.map(() => { const b = ri(20, 400, 10); return [b, b + Math.round(b * ri(-8, 34) / 100)]; }); g = r.map(x => x[1] / x[0] - 1); o = g.map((x, i) => [x, i]).sort((x, y) => y[0] - x[0]); } while (o[0][0] - o[1][0] < 0.035);
+    const w = o[0][1], big = r.map((x, i) => [x[1] - x[0], i]).sort((x, y) => y[0] - x[0])[0][1];
+    return { q: "Which category grew fastest in %?", a: w, opts: c, ex: { title: "Spend by category, last year and this year (IDR bn)", chart: "bar", columns: ["Category", "Last year", "This year"], rows: c.map((x, k) => [x, r[k][0], r[k][1]]) }, how: `${c[w]}: ${r[w][0]} to ${r[w][1]} is ${nf(g[w] * 100, 1)}%.` + (big !== w ? ` ${c[big]} added the most money, but grew only ${nf(g[big] * 100, 1)}%.` : ` Next is ${c[o[1][1]]} with ${nf(o[1][0] * 100, 1)}%.`) }; } },
+  { k: "tbest", set: "chart", name: "Saving from a price table", t: 75, f: hard => { const n = hard ? 4 : 3, b = ri(6, 16) * 500, p = shuffle(Array.from({ length: n }, (_, i) => b + (i ? ri(100, 1200, 100) : 0))), q = p.map(() => ri(100, 900, hard ? 50 : 100)); const m = Math.min(...p), w = p.indexOf(m), parts = p.map((x, i) => (x - m) * q[i] / 1000); const a = parts.reduce((x, y) => x + y, 0);
+    return { q: "What is the saving in IDR m if all volume moves to the cheapest supplier?", a, unit: "IDR m", rel: 0.02, ex: { title: "Same item, price and volume by supplier", chart: "table", columns: ["Supplier", "Price (IDR)", "Volume (thousand units)"], rows: p.map((x, i) => [SUPS[i], x, q[i]]) }, how: `Cheapest: ${SUPS[w]} at ${nf(m)}. ` + p.map((x, i) => i === w ? null : `${SUPS[i]}: ${nf(x - m)} × ${q[i]}k = ${nf(parts[i])} m`).filter(Boolean).join("; ") + `. Total ${nf(a)} m.` }; } },
+  { k: "wfall", set: "chart", name: "Read a waterfall", t: 50, f: hard => { const s = ri(120, 480, 10), v = ri(10, 60, 2), p = ri(6, 40, 2), x = ri(4, 24, 2), ask = hard && Math.random() < 0.6; const e = s + v + p - x, net = e - s; const a = ask ? (e / s - 1) * 100 : e;
+    return { q: ask ? "By how many % did spend change in total?" : "What is this year's spend in IDR bn?", a, unit: ask ? "%" : "IDR bn", tol: ask ? 0.6 : 0.5, ex: { title: "What changed our spend (IDR bn)", chart: "waterfall", totals: [0], columns: ["Step", "IDR bn"], rows: [["Last year", s], ["Volume", v], ["Price", p], ["Negotiated savings", -x]] }, how: `${s} + ${v} + ${p} − ${x} = ${e}.` + (ask ? ` The net change is ${net}. ${net} ÷ ${s} = ${nf(a, 1)}%.` : "") }; } },
+  { k: "line", set: "chart", name: "Read a price trend", t: 45, f: hard => { const M = ["Jan", "Mar", "May", "Jul", "Sep", "Nov"]; let x = ri(80, 240, 5); const v = M.map((_, i) => { if (i) x = Math.round(x * (1 + ri(-6, 11) / 100)); return x; }), pk = Math.max(...v), up = hard && v.indexOf(pk) > 0 && Math.random() < 0.5; const e = up ? pk : v[5]; const a = (e / v[0] - 1) * 100;
+    return { q: up ? "By how many % is the peak above January?" : "By how many % did the price change from January to November?", a, unit: "%", tol: 1, ex: { title: "Steel price (USD per 100 kg)", chart: "line", labels: true, yMin: Math.floor(Math.min(...v) * 0.8 / 20) * 20, columns: ["Month", "Price"], rows: M.map((m, i) => [m, v[i]]) }, how: `${v[0]} to ${e} is ${nf(e - v[0])}. ${nf(e - v[0])} ÷ ${v[0]} = ${nf(a, 1)}%.` + " Check where the axis starts: the chart can look steeper than it is." }; } },
+  { k: "ontime", set: "chart", name: "Weighted on-time rate", t: 70, f: hard => { const n = hard ? 3 : 2; let q, o, T, L, a; do { q = Array.from({ length: n }, () => ri(100, 900, 100)); o = q.map(() => ri(60, 98, hard ? 2 : 5)); T = q.reduce((x, y) => x + y, 0); L = q.map((x, i) => x * o[i] / 100); a = L.reduce((x, y) => x + y, 0) / T * 100; } while (Math.abs(o.reduce((x, y) => x + y, 0) / n - a) < 1.8);
+    return { q: "What is the overall on-time rate in %?", a, unit: "%", tol: 0.8, ex: { title: "Deliveries and on-time rate by supplier", chart: "table", columns: ["Supplier", "Deliveries", "On time (%)"], rows: q.map((x, i) => [SUPS[i], x, o[i]]) }, how: `On time: ${L.map(x => nf(x)).join(" + ")} = ${nf(L.reduce((x, y) => x + y, 0))}. Divide by ${nf(T)} = ${nf(a, 1)}%. The simple average, ${nf(o.reduce((x, y) => x + y, 0) / n, 1)}%, ignores volume.` }; } },
+  { k: "budget", set: "chart", name: "Find the budget problem", t: 55, f: hard => { let c, r, g, o; do { c = shuffle(CATS).slice(0, hard ? 6 : 4); r = c.map(() => { const b = ri(20, 400, 10); return [b, b + Math.round(b * ri(-12, 22) / 100)]; }); g = r.map(x => x[1] / x[0] - 1); o = g.map((x, i) => [x, i]).sort((x, y) => y[0] - x[0]); } while (o[0][0] - o[1][0] < 0.03 || o[0][0] <= 0); const w = o[0][1], tb = r.reduce((x, y) => x + y[0], 0), ta = r.reduce((x, y) => x + y[1], 0);
+    return { q: "Which category is most over budget in %?", a: w, opts: c, ex: { title: "Budget and actual spend (IDR bn)", chart: "table", columns: ["Category", "Budget", "Actual"], rows: c.map((x, k) => [x, r[k][0], r[k][1]]) }, how: `${c[w]}: ${r[w][1]} against ${r[w][0]} is ${nf(g[w] * 100, 1)}% over. In total, spend is ${nf(Math.abs(ta / tb - 1) * 100, 1)}% ${ta >= tb ? "over" : "under"} budget.` }; } },
+  { k: "tco", set: "chart", name: "Compare total cost", t: 75, f: hard => { const mk = () => [ri(60, 180, hard ? 2 : 10), ri(4, 40, 2), ri(2, 30, 2), ri(2, 24, 2)]; let A, B, ta, tb; do { A = mk(); B = mk(); ta = A.reduce((x, y) => x + y, 0); tb = B.reduce((x, y) => x + y, 0); } while (Math.abs(ta - tb) < 6 || (hard && (A[0] - B[0]) * (ta - tb) > 0)); const hi = Math.max(ta, tb), lo = Math.min(ta, tb); const a = (hi - lo) / hi * 100;
+    return { q: "By how many % is the cheaper offer below the other one, on total cost?", a, unit: "%", tol: 1, ex: { title: "Total cost per unit (USD)", chart: "table", columns: ["Cost item", "Offer A", "Offer B"], rows: ["Unit price", "Freight", "Quality failures", "Stock holding"].map((x, i) => [x, A[i], B[i]]) }, how: `Offer A is ${ta} and Offer B is ${tb}. ${hi} − ${lo} = ${hi - lo}. ${hi - lo} ÷ ${hi} = ${nf(a, 1)}%.` + ((A[0] - B[0]) * (ta - tb) < 0 ? " The offer with the lower unit price costs more in total." : "") }; } }
+];
+const MK = Object.fromEntries(MATH.map(g => [g.k, g]));
+const MSETS = { mix: "Mixed", arith: "Arithmetic", case: "Case math", chart: "Charts and tables", weak: "My weak spots" };
+const mathHist = () => LS.get("math", []);
+function mathWeak() {
+  const by = {}; mathHist().slice(-15).forEach(r => r.items.forEach(x => { const b = by[x.k] = by[x.k] || { n: 0, ok: 0, s: 0 }; b.n++; b.ok += x.ok ? 1 : 0; b.s += x.s; }));
+  return Object.entries(by).filter(([k]) => MK[k]).map(([k, b]) => ({ k, n: b.n, acc: b.ok / b.n, sec: b.s / b.n, bad: (1 - b.ok / b.n) + Math.max(0, b.s / b.n / MK[k].t - 1) * 0.5 })).sort((a, b) => b.bad - a.bad);
+}
+const parseAns = t => { const m = String(t).replace(/,/g, "").replace(/−/g, "-").match(/-?\d*\.?\d+/); return m ? parseFloat(m[0]) : null; };
+function mathOk(q, v) { if (v == null) return false; if (q.opts) return v === q.a; const lim = q.tol != null ? q.tol : Math.max(Math.abs(q.a) * q.rel, 0.005); return Math.abs(v - q.a) <= lim + 1e-9; }
+const N_Q = 10;
+function mathStart(over) {
+  const m = S.math.cfg = Object.assign({ set: "mix", level: "hard", mode: "learn" }, S.math.cfg, over); LS.set("mathCfg", m);
+  let pool = m.set === "weak" ? mathWeak().slice(0, 4).map(x => MK[x.k]) : MATH.filter(g => m.set === "mix" || g.set === m.set); if (!pool.length) pool = MATH;
+  let ks = []; while (ks.length < N_Q) ks = ks.concat(shuffle(pool)); ks = ks.slice(0, N_Q);
+  if (m.set === "mix") ks = shuffle(["arith", "arith", "arith", "case", "case", "case", "case", "chart", "chart", "chart"]).map((st, i, a) => { const p = MATH.filter(g => g.set === st); const nth = a.slice(0, i).filter(x => x === st).length; S.math.deck = S.math.deck && i ? S.math.deck : {}; const d = S.math.deck[st] = S.math.deck[st] || shuffle(p); return d[nth % d.length]; });
+  const items = ks.map(g => Object.assign({ k: g.k, name: g.name, t: g.t }, g.f(m.level === "hard")));
+  S.math.run = { cfg: Object.assign({}, m), items, i: 0, at: Date.now(), start: Date.now(), limit: items.reduce((a, x) => a + x.t, 0) * 1000, state: "ask" }; render(); mathFocus();
+}
+function mathFocus() { setTimeout(() => { const el = $("#math-in") || $("#math-next"); el && el.focus({ preventScroll: true }); }, 0); }
+function mathAnswer(v, raw) {
+  const R = S.math.run, x = R.items[R.i]; x.sec = Math.max(1, (Date.now() - R.at) / 1000); x.got = v; x.raw = raw; x.ok = mathOk(x, v); x.seen = true;
+  if (R.cfg.mode === "learn") { R.state = "show"; render(); mathFocus(); } else mathNext();
+}
+function mathNext() {
+  const R = S.math.run; if (R.i < R.items.length - 1) { R.i++; R.at = Date.now(); R.state = "ask"; render(); mathFocus(); } else mathEnd();
+}
+function mathEnd() {
+  const R = S.math.run; if (!R || R.state === "end") return; R.state = "end"; R.took = R.cfg.mode === "test" ? Math.min(Date.now() - R.start, R.limit) : R.items.reduce((a, x) => a + (x.sec || 0), 0) * 1000;
+  const seen = R.items.filter(x => x.seen), items = (R.cfg.mode === "test" ? R.items : seen).map(x => ({ k: x.k, ok: !!x.ok, s: rd(x.seen ? x.sec : x.t, 1) }));
+  if (seen.length) LS.set("math", mathHist().concat({ at: Date.now(), set: R.cfg.set, level: R.cfg.level, mode: R.cfg.mode, n: items.length, ok: items.filter(x => x.ok).length, sec: rd(R.took / 1000, 0), items }).slice(-200));
+  render(); window.scrollTo(0, 0);
+}
+const ansText = (x, v) => x.opts ? x.opts[v] : nf(v, 2) + (x.unit ? (x.unit === "%" ? "%" : " " + x.unit) : "");
+function viewMath() {
+  const R = S.math.run; if (!R) return mathHome(); if (R.state === "end") return mathResult(R);
+  const x = R.items[R.i], test = R.cfg.mode === "test", show = R.state === "show";
+  const submit = () => { const el = $("#math-in"), v = parseAns(el.value); if (v == null) { S.math.err = "Type a number first."; render(); mathFocus(); return; } S.math.err = ""; mathAnswer(v, el.value); };
+  return [
+    h("div", { class: "timer-row" }, h("div", {}, h("div", { class: "label" }, "Question " + (R.i + 1) + " of " + R.items.length), h("div", { class: "clock", "data-tick": test ? "mtest" : "mq", "data-target": x.t * 1000 }, test ? mmss(R.limit - (Date.now() - R.start)) : mmss(show ? x.sec * 1000 : Date.now() - R.at))),
+      h("div", { class: "small muted" }, test ? "Time left" : "Target " + x.t + " seconds"), h("button", { class: "btn ghost", style: "margin-left:auto", onclick: mathEnd }, "Stop")),
+    h("section", { class: "panel" }, h("div", { class: "label" }, x.name),
+      x.ex ? h("div", { class: "exhibit" }, h("h3", {}, x.ex.title), x.ex.chart === "table" ? exhibitView(x.ex) : chartSvg(x.ex)) : null,
+      h("p", { class: "math-q" }, x.q),
+      show ? h("div", { class: "math-res " + (x.ok ? "ok" : "no"), role: "status" }, h("b", {}, x.ok ? "Correct" : "Not quite"), h("span", {}, x.ok ? ansText(x, x.a) : "You said " + ansText(x, x.got) + ". The answer is " + ansText(x, x.a) + "."), h("p", { class: "small" }, "Fast way: " + x.how), h("p", { class: "small muted" }, nf(x.sec, 0) + " seconds, target " + x.t + "."))
+        : x.opts ? h("div", { class: "row" }, x.opts.map((o, k) => h("button", { class: "btn", onclick: () => mathAnswer(k) }, o)))
+        : h("div", { class: "row", style: "flex-wrap:nowrap;max-width:420px" }, h("input", { type: "text", inputmode: "decimal", autocomplete: "off", id: "math-in", "aria-label": "Your answer", placeholder: "Your answer" + (x.unit ? " in " + x.unit : ""), onkeydown: e => { if (e.key === "Enter") submit(); } }), h("button", { class: "btn primary", onclick: submit }, "Enter")),
+      !show && S.math.err ? h("p", { class: "small", role: "alert" }, S.math.err) : null,
+      show ? h("div", {}, h("button", { class: "btn primary", id: "math-next", onclick: mathNext }, R.i < R.items.length - 1 ? "Next question" : "See my result")) : x.opts ? null : h("p", { class: "small muted" }, "Close is fine: about 1 to 2% off still counts. Use a dot for decimals (2.5)."))
+  ];
+}
+function mathResult(R) {
+  const list = R.items.filter(x => x.seen || R.cfg.mode === "test"), ok = list.filter(x => x.ok).length, slow = list.filter(x => x.ok && x.sec > x.t).length;
+  return [h("h1", {}, "Your result"),
+    list.length ? h("div", { class: "statrow" }, [["Correct", ok + " / " + list.length, ""], ["Time", mmss(R.took), "target " + mmss(list.reduce((a, x) => a + x.t, 0) * 1000)], ["Right but slow", String(slow), "over the target time"]].map(a => h("div", { class: "stat" }, h("span", { class: "label" }, a[0]), h("span", { class: "bigstat" }, a[1]), h("span", { class: "small muted" }, a[2])))) : h("div", { class: "empty" }, "You stopped before the first answer."),
+    h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => mathStart() }, "Another 10"), h("button", { class: "btn", onclick: () => { S.math.run = null; render(); } }, "Change settings")),
+    list.map((x, i) => h("section", { class: "panel" }, h("div", { class: "row", style: "justify-content:space-between" }, h("span", { class: "label" }, (i + 1) + ". " + x.name), h("span", { class: "chip " + (x.ok ? "ok" : "no") }, x.ok ? (x.sec > x.t ? "Correct, slow" : "Correct") : x.seen ? "Wrong" : "Not reached")),
+      h("p", {}, x.q), x.ex && !x.ok ? det("mr" + R.start + i, x.ex.title, exhibitView(x.ex)) : null,
+      h("p", { class: "small" }, (x.seen ? "You: " + ansText(x, x.got) + " in " + nf(x.sec, 0) + " s. " : "") + "Answer: " + ansText(x, x.a) + "."), h("p", { class: "small muted" }, "Fast way: " + x.how)))];
+}
+function mathHome() {
+  const c = S.math.cfg = Object.assign({ set: "mix", level: "hard", mode: "learn" }, LS.get("mathCfg", {}), S.math.cfg), H = mathHist(), W = mathWeak(); if (c.set === "weak" && !W.length) c.set = "mix";
+  const seg = (key, label, o) => h("div", { class: "field" }, h("span", { class: "label" }, label), h("div", { class: "row", role: "group", "aria-label": label }, Object.entries(o).map(([k, n]) => h("button", { class: "btn", "aria-pressed": c[key] === k ? "true" : "false", disabled: k === "weak" && !W.length, onclick: () => { c[key] = k; LS.set("mathCfg", c); render(); } }, n))));
+  const all = H.slice(-20), acc = all.length ? all.reduce((a, r) => a + r.ok, 0) / all.reduce((a, r) => a + r.n, 0) : null;
+  return [h("div", {}, h("h1", {}, "Mental math"), h("p", { class: "muted" }, "Ten new questions each time. No calculator. Say each step out loud, as you would in the case.")),
+    h("section", { class: "panel" }, seg("set", "Topic", MSETS), seg("level", "Level", { easy: "Warm-up", hard: "Interview" }), seg("mode", "Mode", { learn: "Learn", test: "Timed test" }),
+      h("p", { class: "small muted" }, c.mode === "learn" ? "After each answer you see the fast way to solve it. The clock shows your target time." : "One clock for all ten questions. You see the answers at the end."),
+      h("div", {}, h("button", { class: "btn primary", onclick: () => mathStart() }, "Start 10 questions"))),
+    H.length ? h("section", { class: "panel" }, h("h2", {}, "Your progress"), h("div", { class: "statrow" }, [["Rounds", String(H.length), "saved in this browser"], ["Correct", Math.round(acc * 100) + "%", "last " + all.length + " rounds"], ["Last round", H[H.length - 1].ok + " / " + H[H.length - 1].n, mmss(H[H.length - 1].sec * 1000)]].map(a => h("div", { class: "stat" }, h("span", { class: "label" }, a[0]), h("span", { class: "bigstat" }, a[1]), h("span", { class: "small muted" }, a[2])))),
+      h("div", { class: "tbl-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Weakest first"), h("th", { class: "n" }, "Tried"), h("th", { class: "n" }, "Correct"), h("th", { class: "n" }, "Average time"), h("th", { class: "n" }, "Target"))), h("tbody", {}, W.slice(0, 8).map(w => h("tr", {}, h("td", {}, MK[w.k].name), h("td", { class: "n" }, w.n), h("td", { class: "n" }, Math.round(w.acc * 100) + "%"), h("td", { class: "n" }, nf(w.sec, 0) + " s"), h("td", { class: "n" }, MK[w.k].t + " s"))))))) : null];
+}
+
 // ---------- history ----------
 function viewHistory() {
   const done = S.sessions.filter(s => s.status === "done").slice().sort((a, b) => a.createdAt - b.createdAt);
@@ -639,7 +914,7 @@ function viewHistory() {
     h("section", { class: "panel" }, h("div", { class: "tbl-wrap" }, h("table", {},
       h("thead", {}, h("tr", {}, h("th", {}, "Date"), h("th", {}, "Case"), h("th", {}, "Candidate"), DIMS.map(d => h("th", { class: "n" }, d[1].split(" ")[0])), h("th", { class: "n" }, "Avg"), h("th", { class: "n" }, "Time"), h("th", {}, "Overall"))),
       h("tbody", {}, done.slice().reverse().map(s => h("tr", {},
-        h("td", { class: "n", style: "text-align:left" }, fmtDate(s.createdAt)), h("td", {}, h("a", { href: "#watch-" + s.id }, s.caseTitle)), h("td", {}, s.candidate || "–"),
+        h("td", { class: "n", style: "text-align:left" }, fmtDate(s.createdAt)), h("td", {}, h("a", { href: (s.mode === "solo" ? "#solo-" : "#watch-") + s.id }, s.caseTitle)), h("td", {}, s.mode === "solo" ? "Solo, own score" : s.candidate || "–"),
         DIMS.map(d => h("td", { class: "n" }, s.scores && s.scores[d[0]] || "–")), h("td", { class: "n" }, sessionAvg(s) ? sessionAvg(s).toFixed(1) : "–"), h("td", { class: "n" }, mmss(totalElapsed(s))), h("td", {}, s.verdict || "–"))))))),
   ];
 }
@@ -687,7 +962,13 @@ function trendChart(done) {
 
 // ---------- ticking clocks (display only, no writes) ----------
 function tick() {
-  const r = route(); if (!["run", "watch", "show"].includes(r.name)) return;
+  const r = route();
+  const rc = document.querySelector('[data-tick="rec"]'); if (rc && AUD.rec) rc.textContent = mmss(Date.now() - AUD.rec.at);
+  if (r.name === "math") { const R = S.math.run; if (!R || R.state !== "ask") return; const a = $('[data-tick="mq"]'), b = $('[data-tick="mtest"]');
+    if (a) { const ms = Date.now() - R.at; a.textContent = mmss(ms); a.classList.toggle("over", ms > Number(a.dataset.target)); }
+    if (b) { const left = R.limit - (Date.now() - R.start); b.textContent = mmss(left); b.classList.toggle("over", left < 30000); if (left <= 0) mathEnd(); }
+    return; }
+  if (!["run", "watch", "show", "solo"].includes(r.name)) return;
   const s = S.sessions.find(x => x.id === r.id); if (!s) return;
   document.querySelectorAll("[data-tick]").forEach(el => {
     const k = el.dataset.tick;
